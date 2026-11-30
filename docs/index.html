@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>راصد | منصة تحليل آراء العملاء بالعامية (Arabic NLP)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar no-print">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">ر</div>
+        <div>
+          <h1>راصد — منصة تحليل آراء العملاء بالعامية</h1>
+          <p class="subtitle">ABSA متعدد الجوانب • كشف السخرية • فرنكوأراب • لهجات عربية • إدارة الشكاوى</p>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="workspace-bar">
+          <select id="workspaceSelect" title="مساحة العمل"></select>
+          <button id="newWorkspaceBtn" class="btn btn-small btn-secondary">+ مساحة</button>
+        </div>
+        <div class="engine-pill" id="engineStatus">
+          <span class="dot"></span>
+          <span id="engineStatusText">محرك المتصفح نشط</span>
+        </div>
+      </div>
+    </header>
+
+    <nav class="tabs no-print" role="tablist">
+      <button class="tab-btn active" data-tab="single" role="tab">تحليل فوري وصوت</button>
+      <button class="tab-btn" data-tab="batch" role="tab">لوحة البيانات والملفات</button>
+      <button class="tab-btn" data-tab="tickets" role="tab">تذاكر الشكاوى <span id="ticketsBadge" class="mini-badge">0</span></button>
+      <button class="tab-btn" data-tab="compare" role="tab">مقارنة المنافسين</button>
+      <button class="tab-btn" data-tab="history" role="tab">السجل التاريخي</button>
+      <button class="tab-btn" data-tab="settings" role="tab">التدريب والذكاء الإضافي</button>
+    </nav>
+
+    <!-- TAB 1: Single Comment & Voice -->
+    <section id="tab-single" class="tab-panel active">
+      <div class="card input-card">
+        <div class="card-header">
+          <h2>أدخل تعليق العميل (عامية / فرنكوأراب / تسجيل صوتي)</h2>
+          <div class="voice-controls">
+            <button id="micBtn" class="btn btn-small btn-secondary">🎤 تسجيل صوتي مباشر</button>
+          </div>
+        </div>
+
+        <textarea
+          id="singleInput"
+          rows="4"
+          placeholder="مثال: الأكل تحفة جدا بس التوصيل اتاخر ساعة ومحدش بيرد..."
+        ></textarea>
+
+        <div class="presets">
+          <span class="presets-label">جرّب قدرات المحرك:</span>
+          <button class="preset-chip" data-text="الأكل طعمه يجنن وخامة ممتازة بس التوصيل اتاخر جدا والمندوب اسلوبه وحش">متعدد الجوانب (ABSA)</button>
+          <button class="preset-chip" data-text="el product to7fa gdn bas el delivery bat2 awy w se3ro ghali">فرنكوأراب (Arabizi)</button>
+          <button class="preset-chip" data-text="لا برافو عليكم بجد الاوردر اتاخر اسبوعين بس ومحدش بيرد!">كشف السخرية</button>
+          <button class="preset-chip" data-text="المنتج وايد زين ويهبل والتغليف كتير مرتب 😍🔥">خليجي / شامي</button>
+          <button class="preset-chip" data-text="معجبنيش خالص والابلكيشن بيهنج كل ما اجي ادفع بالفيزا 😡">نفي مصري + شكوى عاجلة</button>
+        </div>
+
+        <div class="actions-row">
+          <button id="analyzeBtn" class="btn btn-primary">تحليل التعليق الآن</button>
+          <button id="clearSingleBtn" class="btn btn-ghost">مسح</button>
+          <span id="voiceStatus" class="hint"></span>
+        </div>
+      </div>
+
+      <div id="singleResult" class="result-grid hidden">
+        <div class="card">
+          <div class="result-top">
+            <div>
+              <span class="label-muted">المشاعر المتوقعة</span>
+              <div class="sentiment-badge-wrap">
+                <span id="resSentimentBadge" class="badge badge-lg">—</span>
+                <span id="resConfidence" class="confidence-pill">الثقة: —%</span>
+              </div>
+            </div>
+            <div>
+              <span class="label-muted">التصنيف واللهجة والأولوية</span>
+              <div class="meta-pills">
+                <span id="resCategory" class="badge badge-cat">—</span>
+                <span id="resDialect" class="badge badge-dialect">—</span>
+                <span id="resUrgency" class="badge badge-urgency">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="sarcasmAlert" class="alert-banner alert-warn hidden"></div>
+          <div id="arabiziPreview" class="alert-banner alert-info hidden"></div>
+
+          <div class="prob-bars" id="resProbBars"></div>
+
+          <div id="absaSection" class="absa-box hidden">
+            <h3>تحليل الجوانب المتعددة (ABSA)</h3>
+            <div id="resAspects" class="absa-grid"></div>
+          </div>
+
+          <div class="explain-box">
+            <h3>تفسير القرار (الكلمات المؤثرة)</h3>
+            <div id="resHighlights" class="highlights-wrap"></div>
+          </div>
+        </div>
+
+        <div class="card reply-card">
+          <div class="card-header">
+            <h3>رد مقترح لخدمة العملاء</h3>
+            <button id="copyReplyBtn" class="btn btn-small btn-ghost">نسخ الرد</button>
+          </div>
+          <p id="resSuggestedReply" class="suggested-reply"></p>
+
+          <div class="quick-correct">
+            <span>النتيجة غير دقيقة؟ صححها لتعليم النموذج فوراً:</span>
+            <div class="quick-correct-controls">
+              <select id="quickFixSentiment">
+                <option value="إيجابي">إيجابي</option>
+                <option value="سلبي">سلبي</option>
+                <option value="محايد">محايد</option>
+              </select>
+              <select id="quickFixCategory">
+                <option value="الشحن والتوصيل">الشحن والتوصيل</option>
+                <option value="جودة المنتج">جودة المنتج</option>
+                <option value="السعر والقيمة">السعر والقيمة</option>
+                <option value="خدمة العملاء">خدمة العملاء</option>
+                <option value="تجربة التطبيق والموقع">تجربة التطبيق والموقع</option>
+                <option value="رأي عام">رأي عام</option>
+              </select>
+              <button id="quickFixBtn" class="btn btn-small btn-secondary">حفظ وتدريب</button>
+            </div>
+            <div id="quickFixMsg" class="feedback-msg"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: Batch / CSV Dashboard -->
+    <section id="tab-batch" class="tab-panel">
+      <div class="card no-print">
+        <div class="card-header">
+          <h2>تحليل ملفات CSV / TSV / TXT أو قائمة تعليقات</h2>
+          <button id="loadSampleBatchBtn" class="btn btn-small btn-secondary">تحميل بيانات تجريبية بالتواريخ</button>
+        </div>
+
+        <div class="batch-inputs">
+          <div>
+            <label class="field-label" for="batchTextarea">الصق التعليقات (كل تعليق في سطر):</label>
+            <textarea
+              id="batchTextarea"
+              rows="6"
+              placeholder="التوصيل سريع جدا والمندوب محترم&#10;الاوردر اتاخر والحاجة مكسورة&#10;el product to7fa bas el delivery bat2..."
+            ></textarea>
+            <div class="actions-row">
+              <button id="analyzeBatchBtn" class="btn btn-primary">تحليل القائمة</button>
+              <button id="clearBatchBtn" class="btn btn-ghost">مسح</button>
+            </div>
+          </div>
+
+          <div class="upload-box">
+            <label class="field-label" for="csvFileInput">رفع ملف CSV / TSV / TXT:</label>
+            <div class="dropzone" id="dropzone">
+              <input type="file" id="csvFileInput" accept=".csv,.tsv,.txt" />
+              <p class="drop-title" id="dropFileLabel">اسحب الملف هنا أو اضغط للاختيار</p>
+              <p class="drop-sub">يدعم CSV العربي + قراءة عمود التاريخ تلقائياً للمنحنى الزمني</p>
+            </div>
+            <div class="file-col-row">
+              <input type="text" id="csvColumnInput" placeholder="اسم العمود (اختياري)" />
+              <button id="uploadCsvBtn" class="btn btn-primary">تحليل الملف</button>
+            </div>
+            <p id="uploadMeta" class="hint"></p>
+          </div>
+        </div>
+      </div>
+
+      <div id="batchDashboard" class="hidden">
+        <div class="card exec-summary-card">
+          <div class="card-header">
+            <h3>الملخص التنفيذي الذكي</h3>
+            <div class="actions-row no-print" style="margin-top:0">
+              <button id="aiEnhanceBtn" class="btn btn-small btn-secondary">✨ توليد تحليل أعمق بالـ AI</button>
+              <button id="printPdfBtn" class="btn btn-small btn-primary">🖨️ تصدير تقرير PDF</button>
+            </div>
+          </div>
+          <p id="execSummaryText" class="exec-summary-text"></p>
+        </div>
+
+        <div class="kpi-grid-6" id="kpiGrid"></div>
+
+        <div class="card" id="trendCard">
+          <h3>المنحنى الزمني لتطور آراء العملاء (Time-Series)</h3>
+          <div id="trendChart" class="trend-chart-wrap"></div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="card">
+            <h3>توزيع المشاعر العام</h3>
+            <div class="donut-layout">
+              <div id="sentimentDonut" class="donut"></div>
+              <div id="donutLegend" class="donut-legend"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>تحليل الفئات ونسبة الشكاوى</h3>
+            <div id="categoryBreakdown" class="cat-breakdown"></div>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="card">
+            <h3>توزيع اللهجات المرصودة</h3>
+            <div id="dialectBreakdown" class="keyword-cloud"></div>
+          </div>
+          <div class="card">
+            <h3>أبرز كلمات الشكاوى والإشادة</h3>
+            <div style="margin-bottom:10px">
+              <span class="label-muted">نقاط الألم (سلبي):</span>
+              <div id="negKeywords" class="keyword-cloud"></div>
+            </div>
+            <div>
+              <span class="label-muted">نقاط القوة (إيجابي):</span>
+              <div id="posKeywords" class="keyword-cloud"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-toolbar no-print">
+            <h3>تفاصيل التعليقات المحللة</h3>
+            <div class="toolbar-controls">
+              <input type="text" id="tableSearch" placeholder="ابحث داخل التعليقات..." />
+              <select id="filterSentiment">
+                <option value="ALL">كل المشاعر</option>
+                <option value="إيجابي">إيجابي</option>
+                <option value="سلبي">سلبي</option>
+                <option value="محايد">محايد</option>
+              </select>
+              <select id="filterCategory">
+                <option value="ALL">كل الفئات</option>
+                <option value="الشحن والتوصيل">الشحن والتوصيل</option>
+                <option value="جودة المنتج">جودة المنتج</option>
+                <option value="السعر والقيمة">السعر والقيمة</option>
+                <option value="خدمة العملاء">خدمة العملاء</option>
+                <option value="تجربة التطبيق والموقع">تجربة التطبيق والموقع</option>
+                <option value="رأي عام">رأي عام</option>
+              </select>
+              <button id="exportCsvBtn" class="btn btn-secondary">تصدير Excel CSV</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="results-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>التعليق</th>
+                  <th>المشاعر</th>
+                  <th>الثقة</th>
+                  <th>التصنيف</th>
+                  <th>اللهجة</th>
+                  <th>الأولوية</th>
+                  <th>الرد المقترح</th>
+                </tr>
+              </thead>
+              <tbody id="resultsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Tickets CRM -->
+    <section id="tab-tickets" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>مركز متابعة الشكاوى العاجلة (Triage CRM)</h2>
+          <div class="toolbar-controls">
+            <select id="ticketStatusFilter">
+              <option value="ALL">كل الحالات</option>
+              <option value="جديد">جديد</option>
+              <option value="قيد المعالجة">قيد المعالجة</option>
+              <option value="تم الحل">تم الحل</option>
+            </select>
+          </div>
+        </div>
+        <p class="hint">أي شكوى عاجلة أو ساخرة يتم رصدها تُسجل هنا تلقائياً لمتابعتها وحفظها في متصفحك.</p>
+        <div id="ticketsList" class="tickets-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Competitor Benchmarking -->
+    <section id="tab-compare" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>مقارنة الأداء مع المنافسين (Competitor Benchmarking)</h2>
+          <button id="loadSampleCompareBtn" class="btn btn-small btn-secondary">تحميل مقارنة تجريبية</button>
+        </div>
+
+        <div class="batch-inputs">
+          <div>
+            <label class="field-label">اسم علامتك التجارية:</label>
+            <input type="text" id="brandAName" value="متجرنا" style="margin-bottom:8px" />
+            <textarea id="brandATexts" rows="6" placeholder="الصق تعليقات عملائك (سطر لكل تعليق)..."></textarea>
+          </div>
+          <div>
+            <label class="field-label">اسم المنافس:</label>
+            <input type="text" id="brandBName" value="المنافس س" style="margin-bottom:8px" />
+            <textarea id="brandBTexts" rows="6" placeholder="الصق تعليقات عملاء المنافس (سطر لكل تعليق)..."></textarea>
+          </div>
+        </div>
+        <div class="actions-row">
+          <button id="runCompareBtn" class="btn btn-primary">بدء المقارنة الآن</button>
+        </div>
+      </div>
+
+      <div id="compareResults" class="hidden">
+        <div class="card" id="compareHeaderCard"></div>
+        <div class="card">
+          <h3>مقارنة نسبة الإيجابية حسب الفئة</h3>
+          <div id="compareCategoryBars" class="cat-breakdown"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: History -->
+    <section id="tab-history" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>سجل التحليلات المحفوظة</h2>
+        </div>
+        <div class="table-wrap">
+          <table class="results-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>المصدر / الملف</th>
+                <th>التاريخ</th>
+                <th>الإجمالي</th>
+                <th>إيجابي</th>
+                <th>سلبي</th>
+                <th>مؤشر الرضا</th>
+                <th>شكاوى عاجلة</th>
+                <th>إجراء</th>
+              </tr>
+            </thead>
+            <tbody id="historyTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: Active Learning & AI Settings -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="charts-grid">
+        <div class="card">
+          <h2>تدريب النموذج بمصطلحات مجالك</h2>
+          <div class="train-form">
+            <div>
+              <label class="field-label" for="trainText">التعليق أو الجملة:</label>
+              <textarea id="trainText" rows="3" placeholder="مثال: الباكدج كان شكله شيك اوي والاوردر وصل سخن"></textarea>
+            </div>
+            <div class="train-selects">
+              <div>
+                <label class="field-label" for="trainSentiment">المشاعر:</label>
+                <select id="trainSentiment">
+                  <option value="إيجابي">إيجابي</option>
+                  <option value="سلبي">سلبي</option>
+                  <option value="محايد">محايد</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="trainCategory">التصنيف:</label>
+                <select id="trainCategory">
+                  <option value="الشحن والتوصيل">الشحن والتوصيل</option>
+                  <option value="جودة المنتج">جودة المنتج</option>
+                  <option value="السعر والقيمة">السعر والقيمة</option>
+                  <option value="خدمة العملاء">خدمة العملاء</option>
+                  <option value="تجربة التطبيق والموقع">تجربة التطبيق والموقع</option>
+                  <option value="رأي عام">رأي عام</option>
+                </select>
+              </div>
+            </div>
+            <button id="trainSubmitBtn" class="btn btn-primary">إضافة وإعادة تدريب</button>
+            <div id="trainFeedbackMsg" class="feedback-msg"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>إعدادات الذكاء الاصطناعي الإضافي (اختياري)</h2>
+          <p class="hint">يعمل المحرك الأساسي 100% مجاناً داخل متصفحك. يمكنك إضافة مفتاح Gemini أو OpenAI لتعزيز الملخص التنفيذي.</p>
+          <div class="train-form">
+            <div>
+              <label class="field-label" for="aiProviderSelect">المزود:</label>
+              <select id="aiProviderSelect">
+                <option value="gemini">Google Gemini</option>
+                <option value="openai">OpenAI (GPT)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="aiApiKeyInput">مفتاح API (يحفظ في متصفحك فقط):</label>
+              <input type="password" id="aiApiKeyInput" placeholder="AIza... أو sk-..." />
+            </div>
+            <button id="saveAiSettingsBtn" class="btn btn-secondary">حفظ الإعدادات محلياً</button>
+            <div id="aiSettingsMsg" class="feedback-msg"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="./nlp_engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
