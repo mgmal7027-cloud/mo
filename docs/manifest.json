@@ -1,0 +1,10 @@
+{
+  "name": "راصد — محلل آراء العملاء بالعامية",
+  "short_name": "راصد NLP",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "dir": "rtl",
+  "lang": "ar"
+}
