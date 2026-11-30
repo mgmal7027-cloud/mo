@@ -113,23 +113,69 @@ document.querySelectorAll(".preset-chip").forEach((chip) => {
   });
 });
 
-// Live Browser Microphone Speech-to-Text (ar-EG) + MediaRecorder fallback
+// Live Browser Microphone Speech-to-Text (ar-EG) + MediaRecorder + Free In-Browser Whisper fallback
 let recognition = null;
+let speechRecUnsupported = false;
 let mediaRecorder = null;
 let recordedChunks = [];
+let whisperPipelinePromise = null;
 const micBtn = document.getElementById("micBtn");
 
-async function transcribeRecordedAudio(blob) {
+async function getLocalWhisper(statusEl) {
+  if (!whisperPipelinePromise) {
+    statusEl.textContent = "جاري تجهيز نموذج Whisper العربي داخل المتصفح (أول مرة فقط، مجاني 100%)...";
+    whisperPipelinePromise = (async () => {
+      const { pipeline, env } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.2");
+      env.allowLocalModels = false;
+      return pipeline("automatic-speech-recognition", "Xenova/whisper-base", { dtype: "q8" });
+    })();
+  }
+  return whisperPipelinePromise;
+}
+
+async function decodeAudioTo16k(fileOrBlob) {
+  const arrayBuf = await fileOrBlob.arrayBuffer();
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AudioCtx({ sampleRate: 16000 });
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    if (decoded.sampleRate === 16000) return decoded.getChannelData(0);
+    const offCtx = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+    const src = offCtx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offCtx.destination);
+    src.start(0);
+    const rendered = await offCtx.startRendering();
+    return rendered.getChannelData(0);
+  } finally {
+    ctx.close().catch(() => {});
+  }
+}
+
+async function transcribeRecordedAudio(blob, filename = "recording.webm") {
   const statusEl = document.getElementById("voiceStatus");
   const key = localStorage.getItem("rased_ai_key") || "";
   const provider = localStorage.getItem("rased_ai_provider") || "gemini";
   if (!key) {
-    statusEl.textContent = "تم التقاط الصوت، لكن لتحويل التسجيل لنص في هذا المتصفح أضف مفتاح Gemini أو OpenAI في تبويب (التدريب و API) أو استخدم متصفح Chrome.";
+    try {
+      const transcriber = await getLocalWhisper(statusEl);
+      statusEl.textContent = "جاري تفريغ الصوت محلياً عبر Whisper...";
+      const audio16k = await decodeAudioTo16k(blob);
+      const out = await transcriber(audio16k, { language: "arabic", task: "transcribe" });
+      const transcript = (out?.text || "").trim();
+      if (!transcript) throw new Error("لم يتم استخراج كلام واضح من التسجيل.");
+      document.getElementById("singleInput").value = transcript;
+      statusEl.textContent = "تم تفريغ الصوت وتحليله بنجاح!";
+      analyzeSingle();
+    } catch (err) {
+      whisperPipelinePromise = null;
+      statusEl.textContent = "تعذر تفريغ الصوت محلياً: " + err.message;
+    }
     return;
   }
   statusEl.textContent = "جاري تفريغ التسجيل الصوتي بالذكاء الاصطناعي...";
   const formData = new FormData();
-  formData.append("file", new File([blob], "recording.webm", { type: blob.type || "audio/webm" }));
+  formData.append("file", new File([blob], filename, { type: blob.type || "audio/webm" }));
   formData.append("workspace_id", String(state.workspaceId));
   formData.append("provider", provider);
   formData.append("api_key", key);
@@ -145,45 +191,7 @@ async function transcribeRecordedAudio(blob) {
   loadTickets();
 }
 
-micBtn.addEventListener("click", async () => {
-  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const statusEl = document.getElementById("voiceStatus");
-  if (SpeechRec) {
-    if (recognition) {
-      recognition.stop();
-      recognition = null;
-      micBtn.textContent = "🎤 تسجيل صوتي مباشر";
-      return;
-    }
-    recognition = new SpeechRec();
-    recognition.lang = "ar-EG";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    micBtn.textContent = "⏹️ إيقاف التسجيل...";
-    statusEl.textContent = "تحدث الآن بالعربية...";
-
-    recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript;
-      document.getElementById("singleInput").value = transcript;
-      statusEl.textContent = "تم التقاط الصوت وتحويله لنص!";
-      analyzeSingle();
-    };
-    recognition.onerror = (e) => {
-      if (e.error === "not-allowed") {
-        statusEl.textContent = "تم رفض إذن الميكروفون؛ اسمح بالوصول للميكروفون من إعدادات المتصفح.";
-      } else {
-        statusEl.textContent = "تعذر التعرف المباشر على الصوت (" + e.error + ") — يمكنك رفع ملف صوتي أو إضافة مفتاح Gemini/OpenAI.";
-      }
-    };
-    recognition.onend = () => {
-      recognition = null;
-      micBtn.textContent = "🎤 تسجيل صوتي مباشر";
-    };
-    recognition.start();
-    return;
-  }
-
-  // Fallback to MediaRecorder when SpeechRecognition is unavailable
+async function startMediaRecorder(statusEl) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     statusEl.textContent = "المتصفح الحالي لا يدعم الميكروفون؛ يمكنك رفع ملف صوتي من الزر المجاور.";
     return;
@@ -204,39 +212,80 @@ micBtn.addEventListener("click", async () => {
       transcribeRecordedAudio(blob);
     };
     mediaRecorder.start();
-    micBtn.textContent = "⏹️ إيقاف التسجيل...";
-    statusEl.textContent = "جاري التسجيل الصوتي... اضغط إيقاف عند الانتهاء.";
+    micBtn.textContent = "⏹️ إيقاف التسجيل والتحليل";
+    statusEl.textContent = "جاري التسجيل الصوتي... تحدث ثم اضغط إيقاف عند الانتهاء.";
   } catch (err) {
     statusEl.textContent = "تعذر فتح الميكروفون: " + err.message;
   }
+}
+
+micBtn.addEventListener("click", async () => {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const statusEl = document.getElementById("voiceStatus");
+
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
+    micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+    return;
+  }
+
+  if (SpeechRec && !speechRecUnsupported) {
+    if (recognition) {
+      recognition.stop();
+      recognition = null;
+      micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+      return;
+    }
+    recognition = new SpeechRec();
+    recognition.lang = "ar-EG";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    micBtn.textContent = "⏹️ إيقاف التسجيل...";
+    statusEl.textContent = "تحدث الآن بالعربية...";
+
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript;
+      document.getElementById("singleInput").value = transcript;
+      statusEl.textContent = "تم التقاط الصوت وتحويله لنص!";
+      analyzeSingle();
+    };
+    recognition.onerror = (e) => {
+      if (e.error === "network" || e.error === "service-not-allowed" || e.error === "language-not-supported") {
+        speechRecUnsupported = true;
+        recognition = null;
+        micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+        startMediaRecorder(statusEl);
+        return;
+      }
+      if (e.error === "not-allowed") {
+        statusEl.textContent = "تم رفض إذن الميكروفون؛ اسمح بالوصول للميكروفون من إعدادات المتصفح.";
+      } else {
+        statusEl.textContent = "تعذر التعرف المباشر على الصوت (" + e.error + ") — يمكنك رفع ملف صوتي.";
+      }
+    };
+    recognition.onend = () => {
+      recognition = null;
+      if (!mediaRecorder || mediaRecorder.state !== "recording") {
+        micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+      }
+    };
+    try {
+      recognition.start();
+    } catch {
+      speechRecUnsupported = true;
+      await startMediaRecorder(statusEl);
+    }
+    return;
+  }
+
+  await startMediaRecorder(statusEl);
 });
 
-// Audio file upload -> Gemini or OpenAI Whisper endpoint
+// Audio file upload -> Gemini/OpenAI or Free In-Browser Whisper
 document.getElementById("audioFileInput").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  const statusEl = document.getElementById("voiceStatus");
-  statusEl.textContent = "جاري معالجة الملف الصوتي...";
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("workspace_id", String(state.workspaceId));
-  formData.append("provider", localStorage.getItem("rased_ai_provider") || "gemini");
-  formData.append("api_key", localStorage.getItem("rased_ai_key") || "");
-
-  try {
-    const res = await fetch("/api/analyze-audio", { method: "POST", body: formData });
-    const data = await res.json();
-    if (!res.ok) {
-      statusEl.textContent = data.detail || "تعذر تحليل الصوت";
-      return;
-    }
-    document.getElementById("singleInput").value = data.transcript || data.text;
-    statusEl.textContent = "تم تفريغ الصوت وتحليله بنجاح!";
-    renderSingleResult(data);
-    loadTickets();
-  } catch (err) {
-    statusEl.textContent = "خطأ: " + err.message;
-  }
+  await transcribeRecordedAudio(file, file.name);
 });
 
 async function analyzeSingle() {
