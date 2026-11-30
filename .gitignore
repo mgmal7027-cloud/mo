@@ -1,0 +1,10 @@
+.venv/
+tools/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+.DS_Store
+Thumbs.db
