@@ -157,3 +157,24 @@ def test_api_excel_timeseries_tickets_and_webhook(tmp_path: Path, monkeypatch) -
     assert ok_hook.status_code == 200
     assert ok_hook.json()["sentiment"] == "سلبي"
     assert ok_hook.json()["workspace_id"] == ws_id
+
+    # 6. Semicolon CSV in Windows-1256 (cp1256) Arabic encoding
+    cp1256_csv = "التعليق;التاريخ\nالتوصيل ممتاز جدا;2026-11-10\nالمنتج بايظ خالص;2026-11-11\n".encode("cp1256")
+    cp_res = client.post(
+        "/api/upload-file",
+        data={"workspace_id": str(ws_id)},
+        files={"file": ("arabic_win.csv", cp1256_csv, "text/csv")},
+    )
+    assert cp_res.status_code == 200
+    assert cp_res.json()["summary"]["total"] == 2
+    assert len(cp_res.json()["time_series"]) == 2
+
+    # 7. Single-column CSV without commas
+    single_col_csv = "التعليق\nالخامة تحفة\nالسعر غالي اوي\n".encode("utf-8-sig")
+    sc_res = client.post(
+        "/api/upload-file",
+        data={"workspace_id": str(ws_id)},
+        files={"file": ("one_col.csv", single_col_csv, "text/csv")},
+    )
+    assert sc_res.status_code == 200
+    assert sc_res.json()["summary"]["total"] == 2

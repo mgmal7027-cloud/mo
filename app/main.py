@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import re
@@ -102,12 +103,36 @@ class ExportCsvRequest(BaseModel):
 
 
 def _decode_uploaded_bytes(raw_bytes: bytes) -> str:
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw_bytes.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
     for encoding in ("utf-8-sig", "utf-8", "cp1256", "latin-1"):
         try:
             return raw_bytes.decode(encoding)
         except UnicodeDecodeError:
             continue
     return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _read_delimited_df(decoded: str, is_tsv: bool = False) -> pd.DataFrame:
+    """Safely parse CSV/TSV including single-column and semicolon-delimited files."""
+    if is_tsv:
+        return pd.read_csv(io.StringIO(decoded), sep="\t")
+    first_line = decoded.splitlines()[0] if decoded.splitlines() else ""
+    if ";" in first_line and "," not in first_line:
+        return pd.read_csv(io.StringIO(decoded), sep=";")
+    if "\t" in first_line and "," not in first_line:
+        return pd.read_csv(io.StringIO(decoded), sep="\t")
+    try:
+        return pd.read_csv(io.StringIO(decoded))
+    except Exception:
+        try:
+            return pd.read_csv(io.StringIO(decoded), sep=None, engine="python")
+        except Exception:
+            lines = [ln.strip() for ln in decoded.splitlines() if ln.strip()]
+            return pd.DataFrame({"التعليق": lines})
 
 
 def _detect_text_column(
@@ -338,9 +363,8 @@ async def upload_file(
             ]
     elif filename.endswith((".csv", ".tsv")):
         decoded = _decode_uploaded_bytes(raw)
-        sep = "\t" if filename.endswith(".tsv") else None
         try:
-            df = pd.read_csv(io.StringIO(decoded), sep=sep, engine="python")
+            df = _read_delimited_df(decoded, is_tsv=filename.endswith(".tsv"))
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"تعذر قراءة الملف: {exc}") from exc
         if df.empty or len(df.columns) == 0:
@@ -417,39 +441,55 @@ async def import_from_url(payload: UrlImportRequest) -> dict[str, Any]:
 async def analyze_audio(
     file: UploadFile = File(...),
     openai_api_key: str = Form(default=""),
+    provider: str = Form(default="openai"),
+    api_key: str = Form(default=""),
     workspace_id: int = Form(default=1),
 ) -> dict[str, Any]:
-    """Transcribe an uploaded Arabic voice note using Whisper API and analyze sentiment."""
+    """Transcribe an uploaded Arabic voice note (OpenAI Whisper or Gemini) and analyze."""
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="الملف الصوتي فارغ.")
 
-    key = openai_api_key.strip()
+    key = (api_key or openai_api_key).strip()
     if not key:
         raise HTTPException(
             status_code=400,
-            detail="لتحويل الملفات الصوتية المرفوعة أدخل مفتاح OpenAI Whisper API، أو استخدم زر الميكروفون المباشر في المتصفح مجاناً.",
+            detail="لتحويل الملفات الصوتية المرفوعة أدخل مفتاح Gemini أو OpenAI في تبويب الإعدادات، أو استخدم الميكروفون المباشر في المتصفح (Chrome/Edge).",
         )
 
+    mime = file.content_type or "audio/webm"
     try:
         async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                "https://api.openai.com/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {key}"},
-                data={"model": "whisper-1", "language": "ar"},
-                files={
-                    "file": (
-                        file.filename or "voice.webm",
-                        raw,
-                        file.content_type or "audio/webm",
-                    )
-                },
-            )
-        if resp.status_code >= 400:
-            raise HTTPException(
-                status_code=400, detail=f"خطأ من خدمة Whisper: {resp.text[:250]}"
-            )
-        transcript = resp.json().get("text", "").strip()
+            if provider == "gemini":
+                b64 = base64.b64encode(raw).decode("ascii")
+                resp = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}",
+                    json={
+                        "contents": [
+                            {
+                                "parts": [
+                                    {
+                                        "text": "فرّغ هذا التسجيل الصوتي العربي حرفياً كما قيل بدون أي إضافات أو شرح."
+                                    },
+                                    {"inline_data": {"mime_type": mime, "data": b64}},
+                                ]
+                            }
+                        ]
+                    },
+                )
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=400, detail=f"خطأ من Gemini: {resp.text[:250]}")
+                transcript = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            else:
+                resp = await client.post(
+                    "https://api.openai.com/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    data={"model": "whisper-1", "language": "ar"},
+                    files={"file": (file.filename or "voice.webm", raw, mime)},
+                )
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=400, detail=f"خطأ من خدمة Whisper: {resp.text[:250]}")
+                transcript = resp.json().get("text", "").strip()
     except HTTPException:
         raise
     except Exception as exc:

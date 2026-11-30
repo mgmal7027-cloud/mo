@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -48,6 +49,11 @@
           <h2>أدخل تعليق العميل (عامية / فرنكوأراب / تسجيل صوتي)</h2>
           <div class="voice-controls">
             <button id="micBtn" class="btn btn-small btn-secondary">🎤 تسجيل صوتي مباشر</button>
+            <label class="btn btn-small btn-ghost upload-audio-label" style="cursor:pointer">
+              🎧 رفع ملف صوتي
+              <input type="file" id="audioFileInput" accept="audio/*" hidden />
+            </label>
+            <a id="openStandaloneBtn" class="btn btn-small btn-ghost hidden" href="https://mohamed-gamal7027-rased-arabic-sentiment.static.hf.space" target="_blank" rel="noopener">↗ فتح مستقل للميكروفون</a>
           </div>
         </div>
 
@@ -144,8 +150,11 @@
     <section id="tab-batch" class="tab-panel">
       <div class="card no-print">
         <div class="card-header">
-          <h2>تحليل ملفات CSV / TSV / TXT أو قائمة تعليقات</h2>
-          <button id="loadSampleBatchBtn" class="btn btn-small btn-secondary">تحميل بيانات تجريبية بالتواريخ</button>
+          <h2>تحليل ملفات (Excel / CSV / TSV / TXT) أو قائمة تعليقات</h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button id="downloadSampleCsvBtn" class="btn btn-small btn-ghost">📥 تحميل ملف CSV تجريبي</button>
+            <button id="loadSampleBatchBtn" class="btn btn-small btn-secondary">تحميل بيانات تجريبية بالتواريخ</button>
+          </div>
         </div>
 
         <div class="batch-inputs">
@@ -163,11 +172,11 @@
           </div>
 
           <div class="upload-box">
-            <label class="field-label" for="csvFileInput">رفع ملف CSV / TSV / TXT:</label>
+            <label class="field-label" for="csvFileInput">رفع ملف Excel (.xlsx) أو CSV / TSV / TXT:</label>
             <div class="dropzone" id="dropzone">
-              <input type="file" id="csvFileInput" accept=".csv,.tsv,.txt" />
+              <input type="file" id="csvFileInput" accept=".xlsx,.xls,.csv,.tsv,.txt" />
               <p class="drop-title" id="dropFileLabel">اسحب الملف هنا أو اضغط للاختيار</p>
-              <p class="drop-sub">يدعم CSV العربي + قراءة عمود التاريخ تلقائياً للمنحنى الزمني</p>
+              <p class="drop-sub">يدعم Excel (.xlsx) و CSV العربي (UTF-8 / Windows-1256) + قراءة عمود التاريخ تلقائياً</p>
             </div>
             <div class="file-col-row">
               <input type="text" id="csvColumnInput" placeholder="اسم العمود (اختياري)" />

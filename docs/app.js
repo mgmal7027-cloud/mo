@@ -8,6 +8,7 @@ const state = {
   workspaceId: 1,
   lastSingleText: "",
   batchData: null,
+  selectedFile: null,
 };
 
 const SAMPLE_BATCH_WITH_DATES = [
@@ -151,38 +152,151 @@ document.querySelectorAll(".preset-chip").forEach((chip) => {
   });
 });
 
-// Live Microphone Speech-to-Text
+// Live Microphone Speech-to-Text + MediaRecorder + Audio File Upload
+if (window.self !== window.top) {
+  const standaloneBtn = document.getElementById("openStandaloneBtn");
+  if (standaloneBtn) standaloneBtn.classList.remove("hidden");
+}
+
 let recognition = null;
+let mediaRecorder = null;
+let recordedChunks = [];
 const micBtn = document.getElementById("micBtn");
-micBtn.addEventListener("click", () => {
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || "");
+      resolve(res.includes(",") ? res.split(",")[1] : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function transcribeAudioBlob(fileOrBlob, filename = "voice.webm") {
+  const statusEl = document.getElementById("voiceStatus");
+  const key = localStorage.getItem("rased_ai_key") || "";
+  const provider = localStorage.getItem("rased_ai_provider") || "gemini";
+  if (!key) {
+    statusEl.textContent = "لتحويل الملفات الصوتية المرفوعة أو المسجلة أدخل مفتاح Gemini أو OpenAI في تبويب (التدريب والذكاء الإضافي)، أو استخدم الميكروفون المباشر في نافذة مستقلة.";
+    return;
+  }
+  statusEl.textContent = "جاري تفريغ الصوت بالذكاء الاصطناعي...";
+  try {
+    let transcript = "";
+    const mime = fileOrBlob.type || "audio/webm";
+    if (provider === "openai") {
+      const fd = new FormData();
+      fd.append("file", fileOrBlob, filename);
+      fd.append("model", "whisper-1");
+      fd.append("language", "ar");
+      const res = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || "OpenAI Whisper Error");
+      transcript = (data.text || "").trim();
+    } else {
+      const b64 = await blobToBase64(fileOrBlob);
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{
+            parts: [
+              { text: "فرّغ هذا التسجيل الصوتي العربي حرفياً كما قيل بدون أي إضافات." },
+              { inline_data: { mime_type: mime, data: b64 } },
+            ],
+          }],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || "Gemini Audio Error");
+      transcript = (data.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+    }
+    if (!transcript) throw new Error("لم يتم استخراج كلام واضح من التسجيل.");
+    document.getElementById("singleInput").value = transcript;
+    statusEl.textContent = "تم تفريغ الصوت وتحليله بنجاح!";
+    analyzeSingle();
+  } catch (err) {
+    statusEl.textContent = "تعذر تفريغ الصوت: " + err.message;
+  }
+}
+
+micBtn.addEventListener("click", async () => {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   const statusEl = document.getElementById("voiceStatus");
-  if (!SpeechRec) {
-    statusEl.textContent = "متصفحك لا يدعم الميكروفون المباشر (استخدم Chrome أو Edge).";
+
+  if (SpeechRec) {
+    if (recognition) {
+      recognition.stop();
+      recognition = null;
+      micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+      return;
+    }
+    recognition = new SpeechRec();
+    recognition.lang = "ar-EG";
+    recognition.interimResults = false;
+    micBtn.textContent = "⏹️ إيقاف التسجيل...";
+    statusEl.textContent = "تحدث الآن بالعربية...";
+    recognition.onresult = (e) => {
+      document.getElementById("singleInput").value = e.results[0][0].transcript;
+      statusEl.textContent = "تم التقاط الصوت وتحليله!";
+      analyzeSingle();
+    };
+    recognition.onerror = (e) => {
+      if (e.error === "not-allowed" && window.self !== window.top) {
+        statusEl.textContent = "إطار Hugging Face يمنع الميكروفون؛ اضغط (فتح مستقل للميكروفون) بالأعلى.";
+      } else {
+        statusEl.textContent = "تعذر التعرف المباشر (" + e.error + ") — يمكنك رفع ملف صوتي أو الفتح في نافذة مستقلة.";
+      }
+    };
+    recognition.onend = () => {
+      recognition = null;
+      micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+    };
+    try {
+      recognition.start();
+    } catch (err) {
+      statusEl.textContent = "تعذر تشغيل الميكروفون: " + err.message;
+    }
     return;
   }
-  if (recognition) {
-    recognition.stop();
-    recognition = null;
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    statusEl.textContent = "المتصفح لا يدعم التسجيل المباشر؛ يمكنك رفع ملف صوتي أو استخدام Chrome.";
+    return;
+  }
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
     micBtn.textContent = "🎤 تسجيل صوتي مباشر";
     return;
   }
-  recognition = new SpeechRec();
-  recognition.lang = "ar-EG";
-  recognition.interimResults = false;
-  micBtn.textContent = "⏹️ إيقاف التسجيل...";
-  statusEl.textContent = "تحدث الآن بالعربية...";
-  recognition.onresult = (e) => {
-    document.getElementById("singleInput").value = e.results[0][0].transcript;
-    statusEl.textContent = "تم التقاط الصوت!";
-    analyzeSingle();
-  };
-  recognition.onerror = (e) => (statusEl.textContent = "تعذر التقاط الصوت: " + e.error);
-  recognition.onend = () => {
-    recognition = null;
-    micBtn.textContent = "🎤 تسجيل صوتي مباشر";
-  };
-  recognition.start();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    recordedChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (ev) => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(recordedChunks, { type: "audio/webm" });
+      transcribeAudioBlob(blob, "recording.webm");
+    };
+    mediaRecorder.start();
+    micBtn.textContent = "⏹️ إيقاف التسجيل...";
+    statusEl.textContent = "جاري التسجيل الصوتي... اضغط إيقاف عند الانتهاء.";
+  } catch (err) {
+    statusEl.textContent = "تعذر فتح الميكروفون: " + err.message;
+  }
+});
+
+document.getElementById("audioFileInput").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (file) transcribeAudioBlob(file, file.name);
 });
 
 function analyzeSingle() {
@@ -333,9 +447,82 @@ function parseCsvRows(text, sep = ",") {
   return rows;
 }
 
-document.getElementById("csvFileInput").addEventListener("change", (e) => {
-  const f = e.target.files[0];
-  if (f) document.getElementById("dropFileLabel").textContent = `الملف المختار: ${f.name}`;
+function decodeFileBuffer(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) {
+    try { return new TextDecoder("utf-16").decode(buffer); } catch {}
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    try {
+      return new TextDecoder("windows-1256").decode(buffer);
+    } catch {
+      return new TextDecoder("utf-8").decode(buffer);
+    }
+  }
+}
+
+function detectDelimiter(firstLine) {
+  if (firstLine.includes("\t") && !firstLine.includes(",")) return "\t";
+  if (firstLine.includes(";") && !firstLine.includes(",")) return ";";
+  return ",";
+}
+
+function pickBestTextColumn(rows, headers, preferredName) {
+  const candidates = ["comment", "comments", "review", "reviews", "review_text", "review text", "content", "feedback", "text", "message", "body", "التعليق", "تعليق", "الرأي", "راي", "الرسالة", "المحتوى", "النص", "الشكوى"];
+  if (preferredName) {
+    const exact = headers.findIndex((h) => String(h).trim().toLowerCase() === preferredName.toLowerCase());
+    if (exact !== -1) return exact;
+  }
+  const byName = headers.findIndex((h) => candidates.includes(String(h).trim().toLowerCase()));
+  if (byName !== -1) return byName;
+
+  // Fallback: column with longest average text length
+  let bestIdx = 0;
+  let bestAvg = -1;
+  for (let col = 0; col < headers.length; col++) {
+    const vals = rows.map((r) => String(r[col] ?? "").trim()).filter(Boolean);
+    if (!vals.length) continue;
+    const avg = vals.reduce((s, v) => s + v.length, 0) / vals.length;
+    if (avg > bestAvg) {
+      bestAvg = avg;
+      bestIdx = col;
+    }
+  }
+  return bestIdx;
+}
+
+const dropzoneEl = document.getElementById("dropzone");
+const csvFileInputEl = document.getElementById("csvFileInput");
+
+function setSelectedFile(file) {
+  if (!file) return;
+  state.selectedFile = file;
+  document.getElementById("dropFileLabel").textContent = `الملف المختار: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+}
+
+csvFileInputEl.addEventListener("change", (e) => setSelectedFile(e.target.files[0]));
+dropzoneEl.addEventListener("dragover", (e) => { e.preventDefault(); dropzoneEl.style.borderColor = "#3b82f6"; });
+dropzoneEl.addEventListener("dragleave", () => { dropzoneEl.style.borderColor = ""; });
+dropzoneEl.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dropzoneEl.style.borderColor = "";
+  if (e.dataTransfer?.files?.[0]) setSelectedFile(e.dataTransfer.files[0]);
+});
+
+document.getElementById("downloadSampleCsvBtn").addEventListener("click", () => {
+  const lines = [
+    "التعليق,التاريخ",
+    ...SAMPLE_BATCH_WITH_DATES.map((x) => `"${x.text.replace(/"/g, '""')}",${x.date}`),
+  ];
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "sample_reviews.csv";
+  a.click();
+  URL.revokeObjectURL(url);
 });
 
 document.getElementById("loadSampleBatchBtn").addEventListener("click", () => {
@@ -367,40 +554,70 @@ document.getElementById("analyzeBatchBtn").addEventListener("click", () => {
 });
 
 document.getElementById("uploadCsvBtn").addEventListener("click", async () => {
-  const file = document.getElementById("csvFileInput").files[0];
-  if (!file) return alert("اختر ملف CSV أو TSV أو TXT أولاً.");
-  const raw = await file.text();
-  const clean = raw.replace(/^\uFEFF/, "");
-  let texts = [];
-  let dates = null;
-  let detectedCol = "lines";
+  const file = state.selectedFile || csvFileInputEl.files[0];
+  if (!file) return alert("اختر ملف Excel (.xlsx) أو CSV أو TSV أو TXT أولاً.");
 
-  if (file.name.toLowerCase().endsWith(".txt")) {
-    texts = clean.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  } else {
-    const sep = file.name.toLowerCase().endsWith(".tsv") ? "\t" : ",";
-    const rows = parseCsvRows(clean, sep);
-    if (rows.length < 2) return alert("الملف فارغ أو لا يحتوي على صفوف.");
-    const headers = rows[0];
-    const pref = document.getElementById("csvColumnInput").value.trim();
-    const candidates = ["comment", "review", "feedback", "text", "message", "التعليق", "تعليق", "الرأي", "النص"];
-    let colIdx = pref ? headers.indexOf(pref) : -1;
-    if (colIdx === -1) {
-      colIdx = headers.findIndex((h) => candidates.includes(h.trim().toLowerCase()));
+  const btn = document.getElementById("uploadCsvBtn");
+  btn.disabled = true;
+  btn.textContent = "جاري المعالجة...";
+  try {
+    const name = file.name.toLowerCase();
+    const buf = await file.arrayBuffer();
+    let texts = [];
+    let dates = null;
+    let detectedCol = "lines";
+
+    if (name.endsWith(".xlsx") || name.endsWith(".xls")) {
+      if (typeof XLSX === "undefined") {
+        throw new Error("مكتبة قراءة Excel لم تُحمّل؛ تأكد من اتصال الإنترنت أو ارفع الملف بصيغة CSV.");
+      }
+      const wb = XLSX.read(buf, { type: "array" });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" }).filter((r) => r.some((c) => String(c).trim() !== ""));
+      if (!rows.length) throw new Error("ملف Excel فارغ.");
+      const headers = rows[0].map((h) => String(h).trim());
+      const dataRows = rows.length > 1 ? rows.slice(1) : rows;
+      const pref = document.getElementById("csvColumnInput").value.trim();
+      const colIdx = pickBestTextColumn(dataRows, headers, pref);
+      detectedCol = headers[colIdx] || "العمود 1";
+      const dateIdx = headers.findIndex((h) => ["date", "created_at", "timestamp", "التاريخ", "تاريخ"].includes(h.toLowerCase()));
+      texts = dataRows.map((r) => String(r[colIdx] ?? "").trim()).filter(Boolean);
+      if (dateIdx !== -1 && rows.length > 1) dates = dataRows.map((r) => String(r[dateIdx] ?? "").trim() || null);
+    } else if (name.endsWith(".txt")) {
+      const clean = decodeFileBuffer(buf).replace(/^\uFEFF/, "");
+      texts = clean.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    } else {
+      const clean = decodeFileBuffer(buf).replace(/^\uFEFF/, "");
+      const firstLine = clean.split(/\r?\n/)[0] || "";
+      const sep = name.endsWith(".tsv") ? "\t" : detectDelimiter(firstLine);
+      const rows = parseCsvRows(clean, sep);
+      if (!rows.length) throw new Error("الملف فارغ أو لا يحتوي على صفوف.");
+      const headers = rows[0];
+      const dataRows = rows.length > 1 ? rows.slice(1) : rows;
+      const pref = document.getElementById("csvColumnInput").value.trim();
+      const colIdx = pickBestTextColumn(dataRows, headers, pref);
+      detectedCol = rows.length > 1 ? (headers[colIdx] || "العمود 1") : "التعليقات";
+      const dateIdx = rows.length > 1
+        ? headers.findIndex((h) => ["date", "created_at", "timestamp", "التاريخ", "تاريخ"].includes(h.trim().toLowerCase()))
+        : -1;
+      texts = dataRows.map((r) => String(r[colIdx] ?? "").trim()).filter(Boolean);
+      if (dateIdx !== -1) dates = dataRows.map((r) => String(r[dateIdx] ?? "").trim() || null);
     }
-    if (colIdx === -1) colIdx = 0;
-    detectedCol = headers[colIdx] || "العمود 1";
-    const dateIdx = headers.findIndex((h) => ["date", "created_at", "التاريخ", "تاريخ"].includes(h.trim().toLowerCase()));
-    texts = rows.slice(1).map((r) => r[colIdx] || "").filter(Boolean);
-    if (dateIdx !== -1) dates = rows.slice(1).map((r) => r[dateIdx] || null);
-  }
 
-  const report = window.RasedEngine.analyzeBatch(texts.slice(0, 2000), dates ? dates.slice(0, 2000) : null);
-  saveHistoryRun(file.name, report);
-  document.getElementById("uploadMeta").textContent = `تم تحليل عمود "${detectedCol}" (${report.summary.total} تعليق).`;
-  state.batchData = report;
-  renderBatchDashboard(report);
-  loadTickets();
+    if (!texts.length) throw new Error("لم يتم العثور على نصوص صالحة داخل الملف.");
+
+    const report = window.RasedEngine.analyzeBatch(texts.slice(0, 2000), dates ? dates.slice(0, 2000) : null);
+    saveHistoryRun(file.name, report);
+    document.getElementById("uploadMeta").textContent = `تم تحليل عمود "${detectedCol}" (${report.summary.total} تعليق) بنجاح.`;
+    state.batchData = report;
+    renderBatchDashboard(report);
+    loadTickets();
+  } catch (err) {
+    alert("تعذر تحليل الملف: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "تحليل الملف";
+  }
 });
 
 function renderTimeSeriesSvg(series) {

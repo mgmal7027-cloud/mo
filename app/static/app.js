@@ -2,6 +2,7 @@ const state = {
   workspaceId: 1,
   lastSingleText: "",
   batchData: null,
+  selectedFile: null,
 };
 
 const SAMPLE_BATCH_WITH_DATES = [
@@ -112,46 +113,105 @@ document.querySelectorAll(".preset-chip").forEach((chip) => {
   });
 });
 
-// Live Browser Microphone Speech-to-Text (ar-EG)
+// Live Browser Microphone Speech-to-Text (ar-EG) + MediaRecorder fallback
 let recognition = null;
+let mediaRecorder = null;
+let recordedChunks = [];
 const micBtn = document.getElementById("micBtn");
-micBtn.addEventListener("click", () => {
+
+async function transcribeRecordedAudio(blob) {
+  const statusEl = document.getElementById("voiceStatus");
+  const key = localStorage.getItem("rased_ai_key") || "";
+  const provider = localStorage.getItem("rased_ai_provider") || "gemini";
+  if (!key) {
+    statusEl.textContent = "تم التقاط الصوت، لكن لتحويل التسجيل لنص في هذا المتصفح أضف مفتاح Gemini أو OpenAI في تبويب (التدريب و API) أو استخدم متصفح Chrome.";
+    return;
+  }
+  statusEl.textContent = "جاري تفريغ التسجيل الصوتي بالذكاء الاصطناعي...";
+  const formData = new FormData();
+  formData.append("file", new File([blob], "recording.webm", { type: blob.type || "audio/webm" }));
+  formData.append("workspace_id", String(state.workspaceId));
+  formData.append("provider", provider);
+  formData.append("api_key", key);
+  const res = await fetch("/api/analyze-audio", { method: "POST", body: formData });
+  const data = await res.json();
+  if (!res.ok) {
+    statusEl.textContent = data.detail || "تعذر تفريغ الصوت";
+    return;
+  }
+  document.getElementById("singleInput").value = data.transcript || data.text;
+  statusEl.textContent = "تم تفريغ الصوت وتحليله بنجاح!";
+  renderSingleResult(data);
+  loadTickets();
+}
+
+micBtn.addEventListener("click", async () => {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   const statusEl = document.getElementById("voiceStatus");
-  if (!SpeechRec) {
-    statusEl.textContent = "متصفحك لا يدعم التسجيل المباشر؛ يمكنك رفع ملف صوتي.";
-    return;
-  }
-  if (recognition) {
-    recognition.stop();
-    recognition = null;
-    micBtn.textContent = "🎤 تسجيل صوتي مباشر";
-    return;
-  }
-  recognition = new SpeechRec();
-  recognition.lang = "ar-EG";
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 1;
-  micBtn.textContent = "⏹️ إيقاف التسجيل...";
-  statusEl.textContent = "تحدث الآن بالعربية...";
+  if (SpeechRec) {
+    if (recognition) {
+      recognition.stop();
+      recognition = null;
+      micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+      return;
+    }
+    recognition = new SpeechRec();
+    recognition.lang = "ar-EG";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    micBtn.textContent = "⏹️ إيقاف التسجيل...";
+    statusEl.textContent = "تحدث الآن بالعربية...";
 
-  recognition.onresult = (event) => {
-    const transcript = event.results[0][0].transcript;
-    document.getElementById("singleInput").value = transcript;
-    statusEl.textContent = "تم التقاط الصوت وتحويله لنص!";
-    analyzeSingle();
-  };
-  recognition.onerror = (e) => {
-    statusEl.textContent = "تعذر التقاط الصوت: " + e.error;
-  };
-  recognition.onend = () => {
-    recognition = null;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript;
+      document.getElementById("singleInput").value = transcript;
+      statusEl.textContent = "تم التقاط الصوت وتحويله لنص!";
+      analyzeSingle();
+    };
+    recognition.onerror = (e) => {
+      if (e.error === "not-allowed") {
+        statusEl.textContent = "تم رفض إذن الميكروفون؛ اسمح بالوصول للميكروفون من إعدادات المتصفح.";
+      } else {
+        statusEl.textContent = "تعذر التعرف المباشر على الصوت (" + e.error + ") — يمكنك رفع ملف صوتي أو إضافة مفتاح Gemini/OpenAI.";
+      }
+    };
+    recognition.onend = () => {
+      recognition = null;
+      micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+    };
+    recognition.start();
+    return;
+  }
+
+  // Fallback to MediaRecorder when SpeechRecognition is unavailable
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    statusEl.textContent = "المتصفح الحالي لا يدعم الميكروفون؛ يمكنك رفع ملف صوتي من الزر المجاور.";
+    return;
+  }
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
     micBtn.textContent = "🎤 تسجيل صوتي مباشر";
-  };
-  recognition.start();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    recordedChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (ev) => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(recordedChunks, { type: "audio/webm" });
+      transcribeRecordedAudio(blob);
+    };
+    mediaRecorder.start();
+    micBtn.textContent = "⏹️ إيقاف التسجيل...";
+    statusEl.textContent = "جاري التسجيل الصوتي... اضغط إيقاف عند الانتهاء.";
+  } catch (err) {
+    statusEl.textContent = "تعذر فتح الميكروفون: " + err.message;
+  }
 });
 
-// Audio file upload -> Whisper endpoint
+// Audio file upload -> Gemini or OpenAI Whisper endpoint
 document.getElementById("audioFileInput").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -160,7 +220,8 @@ document.getElementById("audioFileInput").addEventListener("change", async (e) =
   const formData = new FormData();
   formData.append("file", file);
   formData.append("workspace_id", String(state.workspaceId));
-  formData.append("openai_api_key", localStorage.getItem("rased_ai_key") || "");
+  formData.append("provider", localStorage.getItem("rased_ai_provider") || "gemini");
+  formData.append("api_key", localStorage.getItem("rased_ai_key") || "");
 
   try {
     const res = await fetch("/api/analyze-audio", { method: "POST", body: formData });
@@ -332,9 +393,32 @@ document.getElementById("quickFixBtn").addEventListener("click", async () => {
 });
 
 // Batch / Excel / CSV / URL
-document.getElementById("csvFileInput").addEventListener("change", (e) => {
-  const f = e.target.files[0];
-  if (f) document.getElementById("dropFileLabel").textContent = `الملف المختار: ${f.name}`;
+const dropzoneEl = document.getElementById("dropzone");
+const csvFileInputEl = document.getElementById("csvFileInput");
+
+function setSelectedFile(file) {
+  if (!file) return;
+  state.selectedFile = file;
+  document.getElementById("dropFileLabel").textContent = `الملف المختار: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+}
+
+csvFileInputEl.addEventListener("change", (e) => {
+  setSelectedFile(e.target.files[0]);
+});
+
+dropzoneEl.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  dropzoneEl.style.borderColor = "#3b82f6";
+});
+dropzoneEl.addEventListener("dragleave", () => {
+  dropzoneEl.style.borderColor = "";
+});
+dropzoneEl.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dropzoneEl.style.borderColor = "";
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+    setSelectedFile(e.dataTransfer.files[0]);
+  }
 });
 
 document.getElementById("loadSampleBatchBtn").addEventListener("click", async () => {
@@ -389,13 +473,13 @@ document.getElementById("analyzeBatchBtn").addEventListener("click", async () =>
 });
 
 document.getElementById("uploadCsvBtn").addEventListener("click", async () => {
-  const fileInput = document.getElementById("csvFileInput");
-  if (!fileInput.files || !fileInput.files[0]) {
-    alert("اختر ملف Excel أو CSV أولاً.");
+  const file = state.selectedFile || (csvFileInputEl.files && csvFileInputEl.files[0]);
+  if (!file) {
+    alert("اختر ملف Excel أو CSV أو TXT أولاً.");
     return;
   }
   const formData = new FormData();
-  formData.append("file", fileInput.files[0]);
+  formData.append("file", file);
   formData.append("preset", document.getElementById("uploadPreset").value);
   formData.append("workspace_id", String(state.workspaceId));
   const col = document.getElementById("csvColumnInput").value.trim();
