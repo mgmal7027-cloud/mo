@@ -162,7 +162,8 @@ let recognition = null;
 let speechRecUnsupported = false;
 let mediaRecorder = null;
 let recordedChunks = [];
-let whisperPipelinePromise = null;
+let recordTimer = null;
+let whisperWorker = null;
 const micBtn = document.getElementById("micBtn");
 
 function blobToBase64(blob) {
@@ -177,28 +178,18 @@ function blobToBase64(blob) {
   });
 }
 
-async function getLocalWhisper(statusEl) {
-  if (!whisperPipelinePromise) {
-    statusEl.textContent = "جاري تجهيز نموذج Whisper العربي داخل المتصفح (أول مرة فقط، مجاني 100%)...";
-    whisperPipelinePromise = (async () => {
-      const { pipeline, env } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.2");
-      env.allowLocalModels = false;
-      return pipeline("automatic-speech-recognition", "Xenova/whisper-base", { dtype: "q8" });
-    })();
-  }
-  return whisperPipelinePromise;
-}
-
 async function decodeAudioTo16k(fileOrBlob) {
   const arrayBuf = await fileOrBlob.arrayBuffer();
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  const ctx = new AudioCtx({ sampleRate: 16000 });
+  const ctx = new AudioCtx();
   try {
     const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-    if (decoded.sampleRate === 16000) {
+    if (decoded.sampleRate === 16000 && decoded.numberOfChannels === 1) {
       return decoded.getChannelData(0);
     }
-    const offCtx = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+    const targetLen = Math.max(1, Math.ceil(decoded.duration * 16000));
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const offCtx = new OfflineCtx(1, targetLen, 16000);
     const src = offCtx.createBufferSource();
     src.buffer = decoded;
     src.connect(offCtx.destination);
@@ -208,6 +199,45 @@ async function decodeAudioTo16k(fileOrBlob) {
   } finally {
     ctx.close().catch(() => {});
   }
+}
+
+function runWhisperInWorker(audio16k, statusEl) {
+  return new Promise((resolve, reject) => {
+    if (!whisperWorker) {
+      whisperWorker = new Worker("./whisper_worker.js", { type: "module" });
+    }
+    const timeoutId = setTimeout(() => {
+      if (whisperWorker) {
+        whisperWorker.terminate();
+        whisperWorker = null;
+      }
+      reject(new Error("استغرق تفريغ الصوت وقتاً طويلاً؛ أضف مفتاح Gemini مجاني في الإعدادات لتحويل فوري في ثانية."));
+    }, 60000);
+
+    whisperWorker.onmessage = (ev) => {
+      const msg = ev.data || {};
+      if (msg.type === "progress") {
+        statusEl.textContent = `جاري تجهيز محرك الصوت (أول مرة فقط)... ${msg.progress}%`;
+      } else if (msg.type === "status") {
+        statusEl.textContent = msg.message;
+      } else if (msg.type === "result") {
+        clearTimeout(timeoutId);
+        resolve(msg.text || "");
+      } else if (msg.type === "error") {
+        clearTimeout(timeoutId);
+        reject(new Error(msg.message || "Worker error"));
+      }
+    };
+    whisperWorker.onerror = (err) => {
+      clearTimeout(timeoutId);
+      if (whisperWorker) {
+        whisperWorker.terminate();
+        whisperWorker = null;
+      }
+      reject(new Error(err.message || "تعذر تشغيل محرك الصوت في الخلفية"));
+    };
+    whisperWorker.postMessage({ audio: audio16k }, [audio16k.buffer]);
+  });
 }
 
 async function transcribeAudioBlob(fileOrBlob, filename = "voice.webm") {
@@ -251,11 +281,9 @@ async function transcribeAudioBlob(fileOrBlob, filename = "voice.webm") {
         transcript = (data.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
       }
     } else {
-      const transcriber = await getLocalWhisper(statusEl);
-      statusEl.textContent = "جاري تفريغ الصوت محلياً عبر Whisper...";
+      statusEl.textContent = "جاري تجهيز الصوت...";
       const audio16k = await decodeAudioTo16k(fileOrBlob);
-      const out = await transcriber(audio16k, { language: "arabic", task: "transcribe" });
-      transcript = (out?.text || "").trim();
+      transcript = await runWhisperInWorker(audio16k, statusEl);
     }
 
     if (!transcript) throw new Error("لم يتم استخراج كلام واضح من التسجيل.");
@@ -263,9 +291,19 @@ async function transcribeAudioBlob(fileOrBlob, filename = "voice.webm") {
     statusEl.textContent = "تم تفريغ الصوت وتحليله بنجاح!";
     analyzeSingle();
   } catch (err) {
-    whisperPipelinePromise = null;
     statusEl.textContent = "تعذر تفريغ الصوت: " + err.message;
   }
+}
+
+function stopActiveRecording() {
+  if (recordTimer) {
+    clearInterval(recordTimer);
+    recordTimer = null;
+  }
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
+  }
+  micBtn.textContent = "🎤 تسجيل صوتي مباشر";
 }
 
 async function startMediaRecorder(statusEl) {
@@ -274,23 +312,39 @@ async function startMediaRecorder(statusEl) {
     return;
   }
   if (mediaRecorder && mediaRecorder.state === "recording") {
-    mediaRecorder.stop();
-    micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+    stopActiveRecording();
     return;
   }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     recordedChunks = [];
-    mediaRecorder = new MediaRecorder(stream);
+    const options = {};
+    if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported) {
+      if (MediaRecorder.isTypeSupported("audio/webm")) options.mimeType = "audio/webm";
+      else if (MediaRecorder.isTypeSupported("audio/mp4")) options.mimeType = "audio/mp4";
+    }
+    mediaRecorder = new MediaRecorder(stream, options);
     mediaRecorder.ondataavailable = (ev) => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
     mediaRecorder.onstop = () => {
+      if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
       stream.getTracks().forEach((t) => t.stop());
-      const blob = new Blob(recordedChunks, { type: "audio/webm" });
-      transcribeAudioBlob(blob, "recording.webm");
+      const mime = mediaRecorder.mimeType || "audio/webm";
+      const blob = new Blob(recordedChunks, { type: mime });
+      if (blob.size < 200) {
+        statusEl.textContent = "التسجيل قصير جداً، حاول التحدث لمدة ثانيتين على الأقل.";
+        return;
+      }
+      transcribeAudioBlob(blob, mime.includes("mp4") ? "recording.m4a" : "recording.webm");
     };
-    mediaRecorder.start();
+    mediaRecorder.start(250);
+    let secs = 0;
     micBtn.textContent = "⏹️ إيقاف التسجيل والتحليل";
-    statusEl.textContent = "جاري التسجيل الصوتي... تحدث ثم اضغط إيقاف عند الانتهاء.";
+    statusEl.textContent = "🔴 جاري التسجيل... (0 ث)";
+    recordTimer = setInterval(() => {
+      secs++;
+      statusEl.textContent = `🔴 جاري التسجيل... (${secs} ث / حد أقصى 30 ث)`;
+      if (secs >= 30) stopActiveRecording();
+    }, 1000);
   } catch (err) {
     if (window.self !== window.top) {
       statusEl.textContent = "إطار Hugging Face يمنع الميكروفون؛ اضغط (فتح مستقل للميكروفون) بالأعلى أو ارفع ملف صوتي.";
@@ -305,8 +359,7 @@ micBtn.addEventListener("click", async () => {
   const statusEl = document.getElementById("voiceStatus");
 
   if (mediaRecorder && mediaRecorder.state === "recording") {
-    mediaRecorder.stop();
-    micBtn.textContent = "🎤 تسجيل صوتي مباشر";
+    stopActiveRecording();
     return;
   }
 
